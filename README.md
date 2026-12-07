@@ -2,7 +2,10 @@
 
 An open-source, self-hosted toolkit for writing, scheduling and measuring posts on X.
 
+- **Sign in with X:** a guided one-time setup inside the app, then a normal "Sign in with X" button.
 - **Composer:** write single posts or threads. It counts characters the way X does (links count as 23, CJK and emoji as 2), shows a live preview, splits long text into a thread and can number the parts 1/n.
+- **Photos and videos:** attach up to 4 images, or 1 GIF, or 1 video to any post in a thread, by clicking or dragging files in.
+- **Post now:** publish immediately from the composer or from any draft or queued post.
 - **AI writing (Claude):** rewrite a draft, suggest opening lines, turn notes into a thread, or brainstorm post ideas. Everything follows a "voice" description you set once.
 - **Queue and slots:** define weekly posting times. "Add to queue" takes the next free slot, or you can pick an exact time. Times follow your chosen time zone, including daylight saving.
 - **Calendar:** a month view of scheduled and published posts.
@@ -28,15 +31,19 @@ Run `ant auth login` once on the machine (browser sign-in, no key to copy), **or
 
 ### 2. Connect X (posting and analytics)
 
+Open **Settings** in the app and follow the steps on screen. In short:
+
 1. Create a project and app at <https://developer.x.com>. Posting requires an API access tier that allows creating posts.
 2. Under the app's **User authentication settings**:
    - App permissions: **Read and write**
    - Type of app: **Native App** (public client), or **Web App** if you want a client secret
-   - Callback URI: `http://127.0.0.1:3000/auth/x/callback` (must match `BASE_URL`)
-3. Copy the **OAuth 2.0 Client ID** (and the secret, for Web Apps) into `.env`.
-4. Restart and click **Settings → Connect X account**.
+   - Callback URI: `http://127.0.0.1:3000/auth/x/callback` (must match `BASE_URL`; Settings shows the exact value with a Copy button)
+3. Paste the **OAuth 2.0 Client ID** (and the secret, for Web Apps) into Settings, or put it in `.env` as `X_CLIENT_ID` / `X_CLIENT_SECRET`. A value in `.env` takes priority.
+4. Click **Sign in with X**.
 
-Threadsmith requests the scopes `tweet.read tweet.write users.read offline.access`. The refresh token lets scheduled posts go out without you being there.
+Threadsmith requests the scopes `tweet.read tweet.write users.read media.write offline.access`. The refresh token lets scheduled posts go out without you being there. If you signed in before media support was added, the app asks you to sign in once more.
+
+Uploaded files are kept in `data/media/` and are uploaded to X when the post is published (X's media ids expire after 24 hours, so they aren't uploaded earlier). Limits: images 5 MB (JPG, PNG, WEBP), GIFs 15 MB, videos 512 MB (MP4, MOV).
 
 ## Self-hosting
 
@@ -82,7 +89,9 @@ All endpoints take and return JSON. Write requests must send `Content-Type: appl
 | GET | `/api/state` | account, model, settings |
 | PUT | `/api/settings` | `{timezone, voice, numbered}` |
 | GET | `/api/posts?status=` | list posts |
-| POST | `/api/posts` | `{parts: [..], action: draft\|queue\|schedule\|now, scheduled_at?}` |
+| POST | `/api/posts` | `{parts: [..], media?: [[mediaId..]..], action: draft\|queue\|schedule\|now, scheduled_at?}` |
+| POST | `/api/media` | raw file body with its `Content-Type` and header `X-Threadsmith: 1` → `{id, mime, size}` |
+| PUT | `/api/x/app` | `{clientId, clientSecret?}` saves the X app key |
 | PATCH | `/api/posts/:id` | `{parts?, scheduled_at?}` |
 | POST | `/api/posts/:id/queue` · `/unschedule` · `/publish` | |
 | DELETE | `/api/posts/:id` | |

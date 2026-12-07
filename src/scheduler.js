@@ -1,8 +1,10 @@
 // Publishes due posts and refreshes metrics on an interval.
+import path from "node:path";
 
 export class Scheduler {
-  constructor({ store, x, log = console, publishEveryMs = 30_000, metricsEveryMs = 60 * 60_000 }) {
+  constructor({ store, x, mediaDir = "data/media", log = console, publishEveryMs = 30_000, metricsEveryMs = 60 * 60_000 }) {
     this.store = store;
+    this.mediaDir = mediaDir;
     this.x = x;
     this.log = log;
     this.publishEveryMs = publishEveryMs;
@@ -38,7 +40,10 @@ export class Scheduler {
   /** Publishes one post now (also used by "Post now" in the UI). */
   async publish(post) {
     try {
-      const ids = await this.x.postThread(post.parts, { resumeFrom: post.x_ids || [] });
+      const media = (post.media || []).map((list) =>
+        list.map((m) => ({ path: path.join(this.mediaDir, m.filename), mime: m.mime }))
+      );
+      const ids = await this.x.postThread(post.parts, { resumeFrom: post.x_ids || [], media });
       const updated = this.store.updatePost(post.id, {
         status: "posted",
         posted_at: new Date().toISOString(),

@@ -60,16 +60,33 @@ export function openDb(file) {
       fetched_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
     );
     CREATE INDEX IF NOT EXISTS metrics_post ON metrics(post_id, fetched_at);
+
+    -- Uploaded files waiting to be attached to posts. Files live in the media folder.
+    CREATE TABLE IF NOT EXISTS media (
+      id         TEXT PRIMARY KEY,
+      filename   TEXT NOT NULL,
+      mime       TEXT NOT NULL,
+      size       INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
   `);
+  // Migration: media attached to each part of a post (JSON array of arrays of {id, mime, size}).
+  const cols = db.prepare("PRAGMA table_info(posts)").all().map((c) => c.name);
+  if (!cols.includes("media")) db.exec("ALTER TABLE posts ADD COLUMN media TEXT");
   return new Store(db);
 }
 
-const rowToPost = (r) =>
-  r && {
+const rowToPost = (r) => {
+  if (!r) return r;
+  const parts = JSON.parse(r.parts);
+  const media = r.media ? JSON.parse(r.media) : [];
+  return {
     ...r,
-    parts: JSON.parse(r.parts),
+    parts,
+    media: parts.map((_, i) => media[i] || []),
     x_ids: r.x_ids ? JSON.parse(r.x_ids) : [],
   };
+};
 
 export class Store {
   constructor(db) {
@@ -111,21 +128,21 @@ export class Store {
   getPost(id) {
     return rowToPost(this.db.prepare("SELECT * FROM posts WHERE id = ?").get(id));
   }
-  createPost({ parts, status = "draft", scheduled_at = null }) {
+  createPost({ parts, media = [], status = "draft", scheduled_at = null }) {
     const r = this.db
-      .prepare("INSERT INTO posts(parts, status, scheduled_at) VALUES(?, ?, ?)")
-      .run(JSON.stringify(parts), status, scheduled_at);
+      .prepare("INSERT INTO posts(parts, media, status, scheduled_at) VALUES(?, ?, ?, ?)")
+      .run(JSON.stringify(parts), JSON.stringify(media), status, scheduled_at);
     return this.getPost(Number(r.lastInsertRowid));
   }
   updatePost(id, fields) {
-    const allowed = ["parts", "status", "scheduled_at", "posted_at", "x_ids", "error"];
+    const allowed = ["parts", "media", "status", "scheduled_at", "posted_at", "x_ids", "error"];
     const sets = [];
     const vals = [];
     for (const k of allowed) {
       if (!(k in fields)) continue;
       sets.push(`${k} = ?`);
       const v = fields[k];
-      vals.push(k === "parts" || k === "x_ids" ? JSON.stringify(v) : v);
+      vals.push(k === "parts" || k === "x_ids" || k === "media" ? JSON.stringify(v) : v);
     }
     if (!sets.length) return this.getPost(id);
     sets.push("updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')");
@@ -188,6 +205,15 @@ export class Store {
   }
   deleteLibraryItem(id) {
     this.db.prepare("DELETE FROM library WHERE id = ?").run(id);
+  }
+
+  // ---- media ----
+  addMedia({ id, filename, mime, size }) {
+    this.db.prepare("INSERT INTO media(id, filename, mime, size) VALUES(?, ?, ?, ?)").run(id, filename, mime, size);
+    return this.getMedia(id);
+  }
+  getMedia(id) {
+    return this.db.prepare("SELECT * FROM media WHERE id = ?").get(id);
   }
 
   // ---- metrics ----

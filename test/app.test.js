@@ -1,6 +1,9 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { openDb } from "../src/db.js";
 import { XClient } from "../src/x.js";
 import { Scheduler } from "../src/scheduler.js";
@@ -13,6 +16,28 @@ function fakeXFetch(log) {
     const u = new URL(url);
     log.push(`${opts.method || "GET"} ${u.pathname}`);
     const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    // ---- media upload (simple + chunked) ----
+    if (u.pathname === "/2/media/upload" && opts.method === "POST") {
+      const form = opts.body;
+      log.push({ upload: "simple", category: form.get("media_category"), bytes: (await form.get("media").arrayBuffer()).byteLength });
+      return json(200, { data: { id: "9001", media_key: "3_9001", expires_after_secs: 86400 } });
+    }
+    if (u.pathname === "/2/media/upload/initialize") {
+      log.push({ upload: "init", ...JSON.parse(opts.body) });
+      return json(200, { data: { id: "7007", media_key: "7_7007", expires_after_secs: 86400 } });
+    }
+    if (/^\/2\/media\/upload\/7007\/append$/.test(u.pathname)) {
+      log.push({ upload: "append", segment: opts.body.get("segment_index") });
+      return new Response(null, { status: 204 });
+    }
+    if (u.pathname === "/2/media/upload/7007/finalize") {
+      log.push({ upload: "finalize" });
+      return json(200, { data: { id: "7007", processing_info: { state: "pending", check_after_secs: 1 } } });
+    }
+    if (u.pathname === "/2/media/upload" && u.searchParams.get("command") === "STATUS") {
+      log.push({ upload: "status" });
+      return json(200, { data: { id: "7007", processing_info: { state: "succeeded" } } });
+    }
     if (u.pathname === "/2/tweets" && opts.method === "POST") {
       const body = JSON.parse(opts.body);
       if (body.text.includes("FAIL")) return json(403, { detail: "duplicate content" });
@@ -37,20 +62,29 @@ const fakeWriter = {
   ideas: async () => ["idea"],
 };
 
-let server, base, store, xlog;
+let server, base, store, xlog, mediaDir;
 before(async () => {
   store = openDb(":memory:");
   xlog = [];
-  const x = new XClient({ clientId: "cid", redirectUri: "http://localhost/cb", store, fetch: fakeXFetch(xlog) });
-  store.setSetting("x_auth", { access_token: "tok", refresh_token: "r", expires_at: Date.now() + 3_600_000 });
+  mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), "threadsmith-test-"));
+  const x = new XClient({ clientId: "cid", redirectUri: "http://localhost/cb", store, fetch: fakeXFetch(xlog), sleep: async () => {} });
+  store.setSetting("x_auth", { access_token: "tok", refresh_token: "r", expires_at: Date.now() + 3_600_000, scope: "tweet.read tweet.write users.read media.write offline.access" });
   store.setSetting("x_user", { username: "tester", name: "Tester" });
-  const scheduler = new Scheduler({ store, x, log: { info() {}, error() {} } });
-  server = http.createServer(createApp({ store, x, writer: fakeWriter, scheduler, config: { timezone: "UTC", password: "" } }));
+  const scheduler = new Scheduler({ store, x, mediaDir, log: { info() {}, error() {} } });
+  server = http.createServer(createApp({ store, x, writer: fakeWriter, scheduler, config: { timezone: "UTC", password: "", mediaDir } }));
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${server.address().port}`;
   server.scheduler = scheduler;
 });
-after(() => server.close());
+after(() => {
+  server.close();
+  fs.rmSync(mediaDir, { recursive: true, force: true });
+});
+
+const upload = async (bytes, type) => {
+  const res = await fetch(base + "/api/media", { method: "POST", headers: { "Content-Type": type, "X-Threadsmith": "1" }, body: bytes });
+  return { status: res.status, body: await res.json() };
+};
 
 const call = async (method, path, body) => {
   const res = await fetch(base + path, {
@@ -156,4 +190,83 @@ test("library and AI endpoints", async () => {
 test("settings validate time zones", async () => {
   assert.equal((await call("PUT", "/api/settings", { timezone: "Mars/Base" })).status, 400);
   assert.equal((await call("PUT", "/api/settings", { timezone: "Europe/Paris" })).body.timezone, "Europe/Paris");
+});
+
+test("uploads media, enforces X's limits and serves previews", async () => {
+  const png = (await upload(new Uint8Array([137, 80, 78, 71, 1, 2, 3]), "image/png")).body;
+  assert.equal(png.mime, "image/png");
+  assert.equal((await fetch(`${base}/media/${png.id}`)).headers.get("content-type"), "image/png");
+
+  // Uploads need the custom header (blocks cross-site form posts) and an allowed type.
+  assert.equal((await fetch(base + "/api/media", { method: "POST", headers: { "Content-Type": "image/png" }, body: "x" })).status, 415);
+  assert.equal((await upload(new Uint8Array([1]), "application/pdf")).status, 415);
+  assert.equal((await upload(new Uint8Array(5 * 1024 * 1024 + 1), "image/jpeg")).status, 413);
+
+  const vid = (await upload(new Uint8Array(10), "video/mp4")).body;
+  const ids = [];
+  for (let i = 0; i < 5; i++) ids.push((await upload(new Uint8Array([i + 1]), "image/jpeg")).body.id);
+  assert.equal((await call("POST", "/api/posts", { parts: ["too many"], media: [ids] })).status, 400);
+  assert.equal((await call("POST", "/api/posts", { parts: ["mixed"], media: [[png.id, vid.id]] })).status, 400);
+  assert.equal((await call("POST", "/api/posts", { parts: ["ghost"], media: [["not-a-real-id"]] })).status, 400);
+
+  // A media-only post (no text) is allowed.
+  const ok = (await call("POST", "/api/posts", { parts: [""], media: [[png.id]] })).body;
+  assert.equal(ok.status, "draft");
+  assert.equal(ok.media[0][0].id, png.id);
+});
+
+test("post now uploads an image and a chunked video, then attaches them", async () => {
+  const img = (await upload(new Uint8Array([1, 2, 3, 4]), "image/jpeg")).body;
+  const vid = (await upload(new Uint8Array(9 * 1024 * 1024), "video/mp4")).body; // 3 chunks of up to 4 MB
+  const start = xlog.length;
+  const post = (await call("POST", "/api/posts", { parts: ["look at this", "and this video"], media: [[img.id], [vid.id]], action: "now" })).body;
+  assert.equal(post.status, "posted", post.error);
+
+  const events = xlog.slice(start).filter((e) => typeof e === "object");
+  assert.deepEqual(events.find((e) => e.upload === "simple"), { upload: "simple", category: "tweet_image", bytes: 4 });
+  const init = events.find((e) => e.upload === "init");
+  assert.equal(init.media_category, "tweet_video");
+  assert.equal(init.total_bytes, 9 * 1024 * 1024);
+  assert.deepEqual(events.filter((e) => e.upload === "append").map((e) => e.segment), ["0", "1", "2"]);
+  assert.ok(events.some((e) => e.upload === "status"), "waits for X to finish processing");
+
+  const tweets = events.filter((e) => "text" in e);
+  assert.deepEqual(tweets[0].media, { media_ids: ["9001"] });
+  assert.deepEqual(tweets[1].media, { media_ids: ["7007"] });
+  assert.equal(tweets[1].reply.in_reply_to_tweet_id, post.x_ids[0]);
+});
+
+test("post now works on a queued post and needs sign-in", async () => {
+  await call("POST", "/api/slots", { days: [0, 1, 2, 3, 4, 5, 6], time: "10:00" });
+  const queued = (await call("POST", "/api/posts", { parts: ["queued then posted early"], action: "queue" })).body;
+  const done = (await call("POST", `/api/posts/${queued.id}/publish`, {})).body;
+  assert.equal(done.status, "posted");
+  assert.equal(done.scheduled_at, null);
+
+  const auth = store.getSetting("x_auth");
+  store.setSetting("x_auth", null);
+  assert.equal((await call("POST", "/api/posts", { parts: ["hi"], action: "now" })).status, 400);
+  store.setSetting("x_auth", auth);
+});
+
+test("X app key can be saved from Settings unless .env sets it", async () => {
+  // This test app has clientId from the constructor (like .env), so saving is refused.
+  assert.equal((await call("PUT", "/api/x/app", { clientId: "abcdefghijklmnop" })).status, 409);
+  const s = (await call("GET", "/api/state")).body;
+  assert.equal(s.x.configured, true);
+  assert.equal(s.x.needsReconnect, false);
+  assert.equal(s.x.callbackUrl, "http://localhost/cb");
+});
+
+test("app key from Settings is used for sign-in and old sign-ins ask to reconnect", () => {
+  const st = openDb(":memory:");
+  const x = new XClient({ clientId: "", redirectUri: "http://localhost/cb", store: st });
+  assert.equal(x.configured, false);
+  st.setSetting("x_app", { clientId: "pasted-client-id", clientSecret: "" });
+  assert.equal(x.configured, true);
+  const url = new URL(x.startAuth());
+  assert.equal(url.searchParams.get("client_id"), "pasted-client-id");
+  assert.ok(url.searchParams.get("scope").split(" ").includes("media.write"));
+  st.setSetting("x_auth", { access_token: "a", expires_at: Date.now() + 1e6, scope: "tweet.read tweet.write users.read offline.access" });
+  assert.equal(x.needsReconnect, true);
 });

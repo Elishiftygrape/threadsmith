@@ -44,14 +44,31 @@ export function createApp({ store, x, writer, scheduler, config }) {
     numbered: store.getSetting("numbered", false),
   });
 
-  const validParts = (parts) => {
-    if (!Array.isArray(parts) || !parts.length) throw new HttpError(400, "A post needs at least one part.");
-    const clean = parts.map((p) => String(p ?? "").trim());
-    clean.forEach((p, i) => {
-      if (!p) throw new HttpError(400, `Part ${i + 1} is empty.`);
-      if (weightedLength(p) > MAX_WEIGHTED) throw new HttpError(400, `Part ${i + 1} is over ${MAX_WEIGHTED} characters.`);
+  /** Checks text and attachments together; returns { parts, media } ready to store. */
+  const validPost = (rawParts, rawMedia = []) => {
+    if (!Array.isArray(rawParts) || !rawParts.length) throw new HttpError(400, "A post needs at least one part.");
+    if (rawParts.length > 25) throw new HttpError(400, "Threads are limited to 25 posts.");
+    const parts = rawParts.map((p) => String(p ?? "").trim());
+    const media = parts.map((_, i) => {
+      const ids = Array.isArray(rawMedia?.[i]) ? rawMedia[i] : [];
+      return ids.map((m) => {
+        const row = store.getMedia(String(typeof m === "object" && m ? m.id : m));
+        if (!row) throw new HttpError(400, `An attachment on post ${i + 1} is missing. Remove it and add it again.`);
+        return { id: row.id, filename: row.filename, mime: row.mime, size: row.size };
+      });
     });
-    return clean;
+    parts.forEach((p, i) => {
+      const files = media[i];
+      if (!p && !files.length) throw new HttpError(400, `Post ${i + 1} is empty.`);
+      if (weightedLength(p) > MAX_WEIGHTED) throw new HttpError(400, `Post ${i + 1} is over ${MAX_WEIGHTED} characters.`);
+      const videos = files.filter((f) => f.mime.startsWith("video/")).length;
+      const gifs = files.filter((f) => f.mime === "image/gif").length;
+      if (files.length > 4) throw new HttpError(400, `Post ${i + 1}: X allows at most 4 images per post.`);
+      if ((videos || gifs) && files.length > 1) {
+        throw new HttpError(400, `Post ${i + 1}: a video or GIF has to be the only attachment on its post.`);
+      }
+    });
+    return { parts, media };
   };
 
   const nextSlot = () => {
@@ -69,7 +86,14 @@ export function createApp({ store, x, writer, scheduler, config }) {
 
   // ---------- state & settings ----------
   route("GET", "/api/state", () => ({
-    x: { configured: x.configured, connected: x.connected, user: store.getSetting("x_user") },
+    x: {
+      configured: x.configured,
+      configuredFromEnv: x.configuredFromEnv,
+      connected: x.connected,
+      needsReconnect: x.needsReconnect,
+      callbackUrl: x.redirectUri,
+      user: store.getSetting("x_user"),
+    },
     ai: { model: writer.model },
     settings: settings(),
     limits: { maxWeighted: MAX_WEIGHTED },
@@ -93,14 +117,14 @@ export function createApp({ store, x, writer, scheduler, config }) {
   route("GET", "/api/posts", ({ query }) => store.listPosts({ status: query.get("status") || undefined }));
 
   route("POST", "/api/posts", async ({ body }) => {
-    const parts = validParts(body.parts);
+    const { parts, media } = validPost(body.parts, body.media);
     const action = body.action || "draft";
-    if (action === "draft") return store.createPost({ parts });
-    if (action === "queue") return store.createPost({ parts, status: "scheduled", scheduled_at: nextSlot() });
-    if (action === "schedule") return store.createPost({ parts, status: "scheduled", scheduled_at: futureIso(body.scheduled_at) });
+    if (action === "draft") return store.createPost({ parts, media });
+    if (action === "queue") return store.createPost({ parts, media, status: "scheduled", scheduled_at: nextSlot() });
+    if (action === "schedule") return store.createPost({ parts, media, status: "scheduled", scheduled_at: futureIso(body.scheduled_at) });
     if (action === "now") {
-      if (!x.connected) throw new HttpError(400, "Connect your X account first (Settings).");
-      const post = store.createPost({ parts, status: "publishing" });
+      if (!x.connected) throw new HttpError(400, "Sign in with X first.");
+      const post = store.createPost({ parts, media, status: "publishing" });
       return scheduler.publish(post);
     }
     throw new HttpError(400, "Unknown action.");
@@ -118,7 +142,7 @@ export function createApp({ store, x, writer, scheduler, config }) {
     const fields = {};
     if ("parts" in body) {
       if (post.x_ids.length) throw new HttpError(409, "Part of this thread is already on X; its text can't change.");
-      fields.parts = validParts(body.parts);
+      Object.assign(fields, validPost(body.parts, body.media));
     }
     if ("scheduled_at" in body) {
       fields.scheduled_at = body.scheduled_at ? futureIso(body.scheduled_at) : null;
@@ -142,9 +166,9 @@ export function createApp({ store, x, writer, scheduler, config }) {
 
   route("POST", "/api/posts/:id/publish", async ({ params }) => {
     const post = mustGet(params.id);
-    if (!x.connected) throw new HttpError(400, "Connect your X account first (Settings).");
+    if (!x.connected) throw new HttpError(400, "Sign in with X first.");
     if (post.status === "posted" || post.status === "publishing") throw new HttpError(409, "This post is already published.");
-    store.updatePost(post.id, { status: "publishing" });
+    store.updatePost(post.id, { status: "publishing", scheduled_at: null });
     return scheduler.publish(store.getPost(post.id));
   });
 
@@ -224,6 +248,59 @@ export function createApp({ store, x, writer, scheduler, config }) {
     parts: splitIntoThread(String(body.text || ""), { numbered: Boolean(body.numbered) }),
   }));
 
+  // ---------- media ----------
+  const MEDIA_TYPES = {
+    "image/jpeg": { ext: ".jpg", max: 5 * 1024 * 1024, label: "Images" },
+    "image/png": { ext: ".png", max: 5 * 1024 * 1024, label: "Images" },
+    "image/webp": { ext: ".webp", max: 5 * 1024 * 1024, label: "Images" },
+    "image/gif": { ext: ".gif", max: 15 * 1024 * 1024, label: "GIFs" },
+    "video/mp4": { ext: ".mp4", max: 512 * 1024 * 1024, label: "Videos" },
+    "video/quicktime": { ext: ".mov", max: 512 * 1024 * 1024, label: "Videos" },
+  };
+  const mb = (n) => `${Math.round(n / 1024 / 1024)} MB`;
+
+  route("POST", "/api/media", async ({ req }) => {
+    const mime = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+    const type = MEDIA_TYPES[mime];
+    if (!type) throw new HttpError(415, "Use a JPG, PNG, WEBP or GIF image, or an MP4 or MOV video.");
+    const declared = Number(req.headers["content-length"] || 0);
+    if (declared > type.max) throw new HttpError(413, `${type.label} can be up to ${mb(type.max)}.`);
+
+    fs.mkdirSync(config.mediaDir, { recursive: true });
+    const id = crypto.randomUUID();
+    const filename = id + type.ext;
+    const dest = path.join(config.mediaDir, filename);
+    const out = fs.createWriteStream(dest);
+    let size = 0;
+    try {
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > type.max) throw new HttpError(413, `${type.label} can be up to ${mb(type.max)}.`);
+        if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
+      }
+      await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
+    } catch (err) {
+      out.destroy();
+      fs.rmSync(dest, { force: true });
+      throw err;
+    }
+    if (!size) {
+      fs.rmSync(dest, { force: true });
+      throw new HttpError(400, "That file is empty.");
+    }
+    return store.addMedia({ id, filename, mime, size });
+  });
+
+  // ---------- X app key (pasted in Settings) ----------
+  route("PUT", "/api/x/app", ({ body }) => {
+    if (x.configuredFromEnv) throw new HttpError(409, "The X key is set in .env. Change it there.");
+    const clientId = String(body.clientId || "").trim();
+    if (!/^[A-Za-z0-9_-]{10,100}$/.test(clientId)) throw new HttpError(400, "That doesn't look like an X OAuth 2.0 Client ID.");
+    const clientSecret = String(body.clientSecret || "").trim();
+    store.setSetting("x_app", { clientId, clientSecret });
+    return { ok: true };
+  });
+
   // ---------- analytics ----------
   route("GET", "/api/analytics", () => {
     const rows = store.latestMetrics();
@@ -242,13 +319,13 @@ export function createApp({ store, x, writer, scheduler, config }) {
     };
   });
   route("POST", "/api/analytics/refresh", async () => {
-    if (!x.connected) throw new HttpError(400, "Connect your X account first (Settings).");
+    if (!x.connected) throw new HttpError(400, "Sign in with X first.");
     return { updated: await scheduler.refreshMetrics() };
   });
 
   // ---------- X auth ----------
   route("GET", "/auth/x/start", () => {
-    if (!x.configured) throw new HttpError(400, "Set X_CLIENT_ID in .env first. See README.");
+    if (!x.configured) throw new HttpError(400, "Finish the X setup in Settings first.");
     return { redirect: x.startAuth() };
   });
   route("GET", "/auth/x/callback", async ({ query }) => {
@@ -293,6 +370,16 @@ export function createApp({ store, x, writer, scheduler, config }) {
   const SHARED = { "/lib/tweet-text.js": path.join(here, "tweet-text.js"), "/lib/slots.js": path.join(here, "slots.js") };
 
   function serveStatic(req, res, pathname) {
+    const mediaMatch = pathname.match(/^\/media\/([0-9a-f-]{36})$/);
+    if (mediaMatch) {
+      const row = store.getMedia(mediaMatch[1]);
+      if (!row) return false;
+      const file = path.join(config.mediaDir, row.filename);
+      if (!fs.existsSync(file)) return false;
+      res.writeHead(200, { "Content-Type": row.mime, "Content-Length": row.size, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff" });
+      fs.createReadStream(file).pipe(res);
+      return true;
+    }
     const file = SHARED[pathname] || path.normalize(path.join(PUBLIC, pathname === "/" ? "index.html" : pathname));
     if (!SHARED[pathname] && !file.startsWith(PUBLIC + path.sep)) return false;
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return false;
@@ -321,7 +408,9 @@ export function createApp({ store, x, writer, scheduler, config }) {
       const mutating = !["GET", "HEAD"].includes(req.method);
       if (mutating) {
         // CSRF guard: browsers can't send cross-site JSON without a CORS preflight we never approve.
-        if (!(req.headers["content-type"] || "").startsWith("application/json")) throw new HttpError(415, "Send JSON.");
+        // Uploads send raw file bytes plus a custom header, which also forces a CORS preflight.
+        const isUpload = url.pathname === "/api/media" && req.method === "POST" && req.headers["x-threadsmith"] === "1";
+        if (!isUpload && !(req.headers["content-type"] || "").startsWith("application/json")) throw new HttpError(415, "Send JSON.");
         const origin = req.headers.origin;
         if (origin && new URL(origin).host !== req.headers.host) throw new HttpError(403, "Cross-origin request refused.");
       }
@@ -331,7 +420,7 @@ export function createApp({ store, x, writer, scheduler, config }) {
         const m = url.pathname.match(r.re);
         if (!m) continue;
         const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
-        const body = mutating ? await readJson(req) : {};
+        const body = mutating && !(r.method === "POST" && url.pathname === "/api/media") ? await readJson(req) : {};
         const out = await r.handler({ params, query: url.searchParams, body, req });
         if (out && out.redirect && url.pathname.startsWith("/auth/")) {
           res.writeHead(302, { Location: out.redirect });
@@ -373,7 +462,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.warn("WARNING: listening on a public interface without APP_PASSWORD. Anyone who can reach this port can post as you.");
   }
 
-  const store = openDb(path.resolve(ROOT, process.env.DB_PATH || "data/threadsmith.db"));
+  const dbPath = path.resolve(ROOT, process.env.DB_PATH || "data/threadsmith.db");
+  config.mediaDir = path.join(path.dirname(dbPath), "media");
+  const store = openDb(dbPath);
   const x = new XClient({
     clientId: process.env.X_CLIENT_ID || "",
     clientSecret: process.env.X_CLIENT_SECRET || "",
@@ -381,7 +472,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     store,
   });
   const writer = new Writer({ model: process.env.AI_MODEL || DEFAULT_MODEL });
-  const scheduler = new Scheduler({ store, x });
+  const scheduler = new Scheduler({ store, x, mediaDir: config.mediaDir });
   const server = http.createServer(createApp({ store, x, writer, scheduler, config }));
   server.listen(port, host, () => {
     console.log(`Threadsmith running at ${baseUrl}`);

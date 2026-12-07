@@ -8,20 +8,38 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <aside class="sidebar">
-    <div class="brand">
-      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 8h20M16 8v18M10 26h12" stroke="currentColor" stroke-width="3" stroke-linecap="round" fill="none"/></svg>
-      <span>Threadsmith</span>
-    </div>
-    <nav>
-      <a href="#compose" data-view="compose">Compose</a>
-      <a href="#queue" data-view="queue">Queue <span class="badge" id="queue-count" hidden></span></a>
-      <a href="#calendar" data-view="calendar">Calendar</a>
-      <a href="#library" data-view="library">Library</a>
-      <a href="#analytics" data-view="analytics">Analytics</a>
-      <a href="#settings" data-view="settings">Settings</a>
+  <aside class="rail">
+    <a class="brand" href="#compose" title="Threadsmith" aria-label="Threadsmith home">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="currentColor"/><path d="M9 10h14M16 10v13M12 23h8" stroke="var(--rail)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+    </a>
+    <a class="write" href="#compose" data-view="compose" title="Write" aria-label="Write">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4Z M13.5 6.5l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>
+    </a>
+    <nav aria-label="Main">
+      <a href="#queue" data-view="queue" title="Queue">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span class="label">Queue</span><span class="badge" id="queue-count" hidden></span>
+      </a>
+      <a href="#calendar" data-view="calendar" title="Calendar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="19" cy="18" r="2" fill="currentColor"/></svg>
+        <span class="label">Calendar</span>
+      </a>
+      <a href="#library" data-view="library" title="Inspiration">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V17h5v-1.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3Z M10 20.5h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="label">Inspiration</span>
+      </a>
+      <a href="#analytics" data-view="analytics" title="Analytics">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V11M10 19V5M16 19v-6M21 19H3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span class="label">Analytics</span>
+      </a>
     </nav>
-    <div class="account" id="account"></div>
+    <div class="rail-bottom">
+      <a href="#settings" data-view="settings" title="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v3M12 18.5v3M21.5 12h-3M5.5 12h-3M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1M18.7 18.7l-2.1-2.1M7.4 7.4 5.3 5.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span class="label">Settings</span>
+      </a>
+      <div class="account" id="account"></div>
+    </div>
   </aside>
 
   <main id="view" tabindex="-1"></main>
