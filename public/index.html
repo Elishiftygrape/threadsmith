@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Threadsmith</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 8h20M16 8v18M10 26h12" stroke="currentColor" stroke-width="3" stroke-linecap="round" fill="none"/></svg>
+      <span>Threadsmith</span>
+    </div>
+    <nav>
+      <a href="#compose" data-view="compose">Compose</a>
+      <a href="#queue" data-view="queue">Queue <span class="badge" id="queue-count" hidden></span></a>
+      <a href="#calendar" data-view="calendar">Calendar</a>
+      <a href="#library" data-view="library">Library</a>
+      <a href="#analytics" data-view="analytics">Analytics</a>
+      <a href="#settings" data-view="settings">Settings</a>
+    </nav>
+    <div class="account" id="account"></div>
+  </aside>
+
+  <main id="view" tabindex="-1"></main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

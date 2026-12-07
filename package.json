@@ -1,0 +1,19 @@
+{
+  "name": "threadsmith",
+  "version": "0.1.0",
+  "description": "Open-source, self-hosted toolkit for writing, scheduling and analysing posts on X.",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0"
+  }
+}
